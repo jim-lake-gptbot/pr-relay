@@ -6,7 +6,7 @@ permissions:
   issues: write
 jobs:
   relay:
-    if: ${{ github.repository == 'jim-lake-gptbot/pr-relay' && startsWith(github.event.issue.title, 'PR request:') }}
+    if: ${{ github.repository == 'jim-lake-gptbot/pr-relay' && github.event.repository.id == 1518458336 && github.event.sender.id == 369122187 && github.event.issue.user.id == 369122187 && startsWith(github.event.issue.title, 'PR request:') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -28,7 +28,8 @@ jobs:
           UPSTREAM = "jim-lake/dynamosql"
           BOT = "jim-lake-gptbot"
           RELAY = f"{BOT}/pr-relay"
-          ALLOWED_SENDERS = {BOT, "chatgpt-codex-connector[bot]"}
+          BOT_ID = 369122187
+          RELAY_ID = 1518458336
           API = "https://api.github.com"
           PR_PATH = f"/repos/{UPSTREAM}/pulls"
           
@@ -79,11 +80,14 @@ jobs:
               return url
           
           def process(event):
-              if event.get("repository", {}).get("full_name") != RELAY or event.get("repository", {}).get("private") is not True:
-                  raise ValueError("unexpected or non-private relay repository")
-              if event.get("sender", {}).get("login") not in ALLOWED_SENDERS:
+              repository = event.get("repository", {})
+              if repository.get("full_name") != RELAY or repository.get("id") != RELAY_ID:
+                  raise ValueError("unexpected relay repository")
+              if event.get("sender", {}).get("id") != BOT_ID:
                   raise ValueError("request sender is not authorized")
               issue = event["issue"]
+              if issue.get("user", {}).get("id") != BOT_ID:
+                  raise ValueError("issue author is not authorized")
               if "pull_request" in issue or not issue.get("title", "").startswith("PR request:"):
                   raise ValueError("not a relay request")
               request = json.loads(issue.get("body") or "")
