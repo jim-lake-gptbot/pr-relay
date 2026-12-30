@@ -2,15 +2,16 @@ name: Upstream PR relay
 on:
   issues:
     types: [opened]
+  workflow_dispatch:
 permissions:
   issues: write
 jobs:
   relay:
-    if: ${{ github.repository == 'jim-lake-gptbot/pr-relay' && github.event.repository.id == 1518458336 && github.event.sender.id == 369122187 && github.event.issue.user.id == 369122187 && startsWith(github.event.issue.title, 'PR request:') }}
+    if: ${{ github.repository == 'jim-lake-gptbot/pr-relay' && github.event.repository.id == 1518458336 && github.event.sender.id == 369122187 && github.actor_id == '369122187' && github.triggering_actor == 'jim-lake-gptbot' && github.ref == 'refs/heads/main' && ((github.event_name == 'issues' && github.event.issue.user.id == 369122187 && startsWith(github.event.issue.title, 'PR request:')) || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Validate request and create PR
+      - name: Validate request and verify or create PR
         id: relay
         env:
           RELAY_GITHUB_TOKEN: ${{ secrets.RELAY_GITHUB_TOKEN }}
@@ -85,12 +86,21 @@ jobs:
                   raise ValueError("unexpected relay repository")
               if event.get("sender", {}).get("id") != BOT_ID:
                   raise ValueError("request sender is not authorized")
-              issue = event["issue"]
-              if issue.get("user", {}).get("id") != BOT_ID:
-                  raise ValueError("issue author is not authorized")
-              if "pull_request" in issue or not issue.get("title", "").startswith("PR request:"):
-                  raise ValueError("not a relay request")
-              request = json.loads(issue.get("body") or "")
+              event_name = os.environ.get("GITHUB_EVENT_NAME")
+              if os.environ.get("GITHUB_ACTOR_ID") != str(BOT_ID) or os.environ.get("GITHUB_TRIGGERING_ACTOR") != BOT or os.environ.get("GITHUB_REF") != "refs/heads/main":
+                  raise ValueError("unexpected actor or ref")
+              if event_name == "workflow_dispatch":
+                  # Manual invocations are verification-only and never create a real PR.
+                  request = {"kind": "verify"}
+              elif event_name == "issues":
+                  issue = event["issue"]
+                  if issue.get("user", {}).get("id") != BOT_ID:
+                      raise ValueError("issue author is not authorized")
+                  if "pull_request" in issue or not issue.get("title", "").startswith("PR request:"):
+                      raise ValueError("not a relay request")
+                  request = json.loads(issue.get("body") or "")
+              else:
+                  raise ValueError("unsupported trigger")
               if not isinstance(request, dict):
                   raise ValueError("request must be a JSON object")
               if request.get("kind") == "verify":
@@ -156,8 +166,8 @@ jobs:
           if __name__ == "__main__":
               main()
           PY
-      - name: Report result on the private request
-        if: always()
+      - name: Report result on the request
+        if: ${{ always() && github.event_name == 'issues' }}
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
