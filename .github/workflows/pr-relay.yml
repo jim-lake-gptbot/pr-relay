@@ -1,0 +1,168 @@
+name: Upstream PR relay
+on:
+  issues:
+    types: [opened]
+permissions:
+  issues: write
+jobs:
+  relay:
+    if: ${{ github.repository == 'jim-lake-gptbot/pr-relay' && startsWith(github.event.issue.title, 'PR request:') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate request and create PR
+        id: relay
+        env:
+          RELAY_GITHUB_TOKEN: ${{ secrets.RELAY_GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          import uuid
+          
+          UPSTREAM = "jim-lake/dynamosql"
+          BOT = "jim-lake-gptbot"
+          RELAY = f"{BOT}/pr-relay"
+          ALLOWED_SENDERS = {BOT, "chatgpt-codex-connector[bot]"}
+          API = "https://api.github.com"
+          PR_PATH = f"/repos/{UPSTREAM}/pulls"
+          
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          
+          def github(method, path, payload=None):
+              token = os.environ["RELAY_GITHUB_TOKEN"]
+              if not token:
+                  raise ValueError("RELAY_GITHUB_TOKEN is missing")
+              req = urllib.request.Request(
+                  API + path,
+                  data=None if payload is None else json.dumps(payload).encode(),
+                  method=method,
+                  headers={
+                      "Authorization": "Bearer " + token,
+                      "Accept": "application/vnd.github+json",
+                      "Content-Type": "application/json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                      "User-Agent": "bot-pr-relay",
+                  },
+              )
+              try:
+                  with urllib.request.build_opener(NoRedirect()).open(req, timeout=30) as res:
+                      return res.status, json.load(res)
+              except urllib.error.HTTPError as err:
+                  return err.code, {}
+          
+          def branch(value):
+              if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}", value):
+                  raise ValueError("invalid branch")
+              if ".." in value or "//" in value or value.endswith(("/", ".")) or any(part.startswith(".") or part.endswith(".lock") for part in value.split("/")):
+                  raise ValueError("invalid branch")
+              return value
+          
+          def find_open(head, base):
+              query = urllib.parse.urlencode({"state": "open", "head": head, "base": base})
+              code, result = github("GET", PR_PATH + "?" + query)
+              if code != 200 or not isinstance(result, list):
+                  raise RuntimeError(f"PR lookup failed: HTTP {code}")
+              return result[0] if result else None
+          
+          def pr_url(pr):
+              url = pr.get("html_url", "")
+              if not isinstance(url, str) or not re.fullmatch(r"https://github\.com/jim-lake/dynamosql/pull/[1-9][0-9]*", url):
+                  raise RuntimeError("GitHub did not return a matching PR URL")
+              return url
+          
+          def process(event):
+              if event.get("repository", {}).get("full_name") != RELAY or event.get("repository", {}).get("private") is not True:
+                  raise ValueError("unexpected or non-private relay repository")
+              if event.get("sender", {}).get("login") not in ALLOWED_SENDERS:
+                  raise ValueError("request sender is not authorized")
+              issue = event["issue"]
+              if "pull_request" in issue or not issue.get("title", "").startswith("PR request:"):
+                  raise ValueError("not a relay request")
+              request = json.loads(issue.get("body") or "")
+              if not isinstance(request, dict):
+                  raise ValueError("request must be a JSON object")
+              if request.get("kind") == "verify":
+                  if set(request) != {"kind"}:
+                      raise ValueError("unexpected verify fields")
+              elif request.get("kind") == "create":
+                  if set(request) - {"kind", "head", "base", "title", "body", "draft"}:
+                      raise ValueError("unexpected PR request fields")
+                  head = BOT + ":" + branch(request.get("head"))
+                  base = branch(request.get("base"))
+                  title = request.get("title")
+                  body = request.get("body", "")
+                  draft = request.get("draft", False)
+                  if not isinstance(title, str) or not title.strip() or len(title) > 256:
+                      raise ValueError("invalid PR title")
+                  if not isinstance(body, str) or len(body) > 50000 or not isinstance(draft, bool):
+                      raise ValueError("invalid PR body or draft flag")
+              else:
+                  raise ValueError("unknown request kind")
+          
+              code, user = github("GET", "/user")
+              if code != 200 or user.get("login") != BOT:
+                  raise RuntimeError(f"bot identity check failed: HTTP {code}")
+              if request["kind"] == "verify":
+                  # Both refs are deliberately unique and nonexistent. Never creates a PR.
+                  nonexistent = "relay-verify-nonexistent-" + uuid.uuid4().hex
+                  code, _ = github("POST", PR_PATH, {
+                      "head": BOT + ":" + nonexistent, "base": nonexistent,
+                      "title": "Relay permission probe (nonexistent refs)",
+                      "draft": True,
+                  })
+                  if code != 422:
+                      raise RuntimeError(f"expected HTTP 422 for nonexistent refs, got {code}")
+                  return "Verified bot identity and upstream PR endpoint (HTTP 422 for nonexistent refs; no PR created)."
+          
+              existing = find_open(head, base)
+              if existing:
+                  return "PR already open: " + pr_url(existing)
+              code, pr = github("POST", PR_PATH, {
+                  "head": head, "base": base, "title": title, "body": body,
+                  "draft": draft, "maintainer_can_modify": False,
+              })
+              if code == 201:
+                  return "Created upstream PR: " + pr_url(pr)
+              if code == 422:
+                  existing = find_open(head, base)
+                  if existing:
+                      return "PR already open: " + pr_url(existing)
+              raise RuntimeError(f"PR creation failed: HTTP {code}")
+          
+          def main():
+              try:
+                  with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
+                      message = process(json.load(event_file))
+                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                      out.write("message=" + message + "\n")
+                  print(message)
+              except (ValueError, KeyError, RuntimeError, urllib.error.URLError) as err:
+                  # Never dump event payloads, environment, or server response bodies.
+                  print(f"Relay failed: {type(err).__name__}: {err}", file=sys.stderr)
+                  raise SystemExit(1)
+          
+          if __name__ == "__main__":
+              main()
+          PY
+      - name: Report result on the private request
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          MESSAGE: ${{ steps.relay.outputs.message }}
+          RESULT: ${{ steps.relay.outcome }}
+        run: |
+          if [ "$RESULT" = success ] && [ -n "$MESSAGE" ]; then
+            gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$MESSAGE"
+            gh issue close "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY"
+          else
+            gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body "Relay failed. See the Upstream PR relay workflow run for this request. No success is assumed."
+          fi
