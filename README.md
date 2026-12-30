@@ -6,6 +6,8 @@ An account-restricted public request queue for opening pull requests from `jim-l
 
 Add Actions repository secret `RELAY_GITHUB_TOKEN` from a classic GitHub personal access token belonging to **jim-lake-gptbot**, with `public_repo` scope and an expiry. Do not commit, print or paste the token in chat. Enable Actions if needed.
 
+For a manual credential smoke test, as the bot owner open Actions → Upstream PR relay → Run workflow → main. Manual dispatch is verification-only; inspect the job log for the HTTP 422 verification result. It never creates a real PR.
+
 Open an issue here titled `PR request: verification` with raw body `{"kind":"verify"}`. The workflow verifies the credential identity, then submits a deliberately invalid upstream PR request. Expect an issue comment confirming HTTP 422 and that no PR was created. A 403 means the token cannot open the upstream PR.
 
 ## ChatGPT workflow
