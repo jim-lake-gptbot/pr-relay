@@ -1,12 +1,12 @@
 # PR relay
 
-A private request queue for opening pull requests from `jim-lake-gptbot/dynamosql` to `jim-lake/dynamosql`, using the bot identity only. This does not merge PRs, push upstream, or run the proposed code.
+An account-restricted public request queue for opening pull requests from `jim-lake-gptbot/dynamosql` to `jim-lake/dynamosql`, using the bot identity only. This does not merge PRs, push upstream, or run the proposed code.
 
 ## One-time setup
 
 Add Actions repository secret `RELAY_GITHUB_TOKEN` from a classic GitHub personal access token belonging to **jim-lake-gptbot**, with `public_repo` scope and an expiry. Do not commit, print or paste the token in chat. Enable Actions if needed.
 
-Open an issue here titled `PR request: verification` with raw body `{"kind":"verify"}`. The workflow verifies the credential identity, then submits a deliberately invalid upstream PR request. Expect a private issue comment confirming HTTP 422 and that no PR was created. A 403 means the token cannot open the upstream PR.
+Open an issue here titled `PR request: verification` with raw body `{"kind":"verify"}`. The workflow verifies the credential identity, then submits a deliberately invalid upstream PR request. Expect an issue comment confirming HTTP 422 and that no PR was created. A 403 means the token cannot open the upstream PR.
 
 ## ChatGPT workflow
 
@@ -24,6 +24,6 @@ Open an issue here titled `PR request: verification` with raw body `{"kind":"ver
 }
 ```
 
-The head is a branch name on the bot fork, without the username prefix. Base is an upstream branch. The workflow hardcodes both repositories; skip neither commit verification nor the user's PR request.
+The head is a branch name on the bot fork, without the username prefix. Base is an upstream branch. The workflow hardcodes both repositories and authorizes only the exact bot account (numeric GitHub user ID `369122187`) as both issue sender and issue author, before allocating a runner. A second check runs inside the job. Other accounts' issues cannot access the secret or create PRs. Request issues and workflow output are public; do not include credentials or non-public material. Skip neither commit verification nor the user's PR request.
 
 3. Read the issue comments after the Actions run completes. On success, the issue is closed and its comment contains the upstream PR URL. The relay returns an existing open PR rather than creating a duplicate. A failed request remains open and has an error comment. Use the Actions run to diagnose it; don't blindly retry or claim success before the URL is confirmed.
